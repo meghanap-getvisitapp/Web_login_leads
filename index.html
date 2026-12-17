@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily unique numbers</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef3f0;--card:#fff;--ink:#14231c;--mute:#5b6d64;--line:#cbd8d1;--accent:#146c43;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#101713;--card:#18221d;--ink:#e6efe9;--mute:#9db0a6;--line:#32423a;--accent:#5fc795;--on:#06210f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:24px 16px}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}
+p{margin:6px 0;color:var(--mute)}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-top:16px}
+textarea,input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+textarea{width:100%;height:150px;white-space:pre;font:12px ui-monospace,monospace}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end;margin-top:8px}
+label{display:flex;flex-direction:column;font-size:13px;color:var(--mute)}
+button{cursor:pointer}button.main{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+button:disabled{opacity:.45;cursor:default}
+.scroll{max-height:360px;overflow:auto;border:1px solid var(--line);margin-top:10px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:4px 10px;border-bottom:1px solid var(--line)}
+th{position:sticky;top:0;background:var(--card)}
+[role=status]{color:var(--ink)}
+</style>
+</head>
+<body>
+<main>
+<h1>Daily unique numbers</h1>
+<p>Your data stays in this browser. Nothing is uploaded.</p>
+
+<section>
+<h2>1. Dump your sheet</h2>
+<textarea id="paste" placeholder="Copy the cells in Excel (include the header row and start from column A), then paste here"></textarea>
+<div class="row">
+<label>Or choose a file (.csv, .xlsx, .xls)<input type="file" id="file" accept=".csv,.tsv,.xlsx,.xls"></label>
+<button id="clear">Clear</button>
+</div>
+<p id="info" role="status"></p>
+</section>
+
+<section>
+<h2>2. Select the date</h2>
+<div class="row">
+<label>From<input type="date" id="from"></label>
+<label>To<input type="date" id="to"></label>
+<label>Date column<select id="dcol"></select></label>
+<label>Slash dates in your data<select id="order"><option value="dmy">Day/Month/Year</option><option value="mdy">Month/Day/Year</option></select></label>
+</div>
+</section>
+
+<section>
+<h2>3. Output</h2>
+<div class="row">
+<label>Number format<select id="fmt"><option value="ten">10 digits</option><option value="cc">91 + 10 digits</option><option value="plus">+91 + 10 digits</option></select></label>
+<button class="main" id="copy" disabled>Copy for sheet</button>
+</div>
+<p id="count" role="status">Add your data to see the output.</p>
+<div class="scroll"><table><thead><tr><th>Date</th><th>Number</th></tr></thead><tbody id="out"></tbody></table></div>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let rows = [], head = [], result = [];
+
+// Handles quoted cells that contain commas, tabs or line breaks
+function parse(text){
+  text = text.replace(/^\uFEFF/, '');
+  const d = text.split('\n')[0].includes('\t') ? '\t' : ',';
+  const out = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++){
+    const c = text[i];
+    if (q){
+      if (c === '"'){ if (text[i+1] === '"'){ cell += '"'; i++; } else q = false; }
+      else cell += c;
+    } else if (c === '"' && cell === '') q = true;
+    else if (c === d){ row.push(cell); cell = ''; }
+    else if (c === '\n'){ row.push(cell); out.push(row); row = []; cell = ''; }
+    else if (c !== '\r') cell += c;
+  }
+  if (cell !== '' || row.length){ row.push(cell); out.push(row); }
+  return out;
+}
+
+const pad = n => String(n).padStart(2, '0');
+const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+function iso(y, m, d){
+  y = +y; if (y < 100) y += 2000;
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCMonth() === m - 1 && t.getUTCDate() === +d ? `${y}-${pad(+m)}-${pad(+d)}` : null;
+}
+function toDate(v, order){
+  const s = String(v ?? '').trim();
+  let m;
+  if (/^\d{5}(\.\d+)?$/.test(s)) // Excel serial date
+    return new Date((Math.floor(+s) - 25569) * 864e5).toISOString().slice(0, 10);
+  if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/))) return iso(m[1], m[2], m[3]);
+  if ((m = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2}|\d{4})(?!\d)/)))
+    return order === 'dmy' ? iso(m[3], m[2], m[1]) : iso(m[3], m[1], m[2]);
+  if ((m = s.match(/^(\d{1,2})[ -]([A-Za-z]{3})[A-Za-z]*[ -](\d{2,4})/)))
+    return iso(m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, m[1]);
+  return null;
+}
+
+// Last 10 digits of a phone number, or null
+function toPhone(v){
+  const s = String(v ?? '').trim();
+  if (/e\+/i.test(s)) return null;
+  const n = s.replace(/\D/g, '');
+  return n.length >= 10 && n.length <= 13 ? n.slice(-10) : null;
+}
+
+function load(data){
+  data = data.filter(r => r.some(c => String(c).trim() !== ''));
+  if (!data.length) return reset();
+  const hasHead = !toPhone(data[0][1]);
+  head = hasHead ? data[0].map(String) : [];
+  rows = hasHead ? data.slice(1) : data;
+
+  const width = Math.max(...data.map(r => r.length));
+  let col = head.findIndex(h => h.trim().toLowerCase() === 'created at');
+  if (col < 0){ // otherwise the column with the most date values
+    const score = i => rows.slice(0, 200).filter(r => toDate(r[i], 'dmy')).length;
+    col = [...Array(width).keys()].reduce((a, b) => score(b) > score(a) ? b : a, 0);
+  }
+  $('dcol').replaceChildren(...[...Array(width).keys()].map(i =>
+    new Option(`${XLSX_col(i)}: ${head[i] || 'column'}`, i)));
+  $('dcol').value = col;
+  detectOrder();
+  latest();
+}
+function XLSX_col(i){ return (i >= 26 ? XLSX_col(Math.floor(i / 26) - 1) : '') + String.fromCharCode(65 + i % 26); }
+
+function detectOrder(){
+  for (const r of rows){
+    const m = String(r[$('dcol').value] ?? '').match(/^\s*(\d{1,2})[\/.-](\d{1,2})[\/.-]\d/);
+    if (m && +m[1] > 12){ $('order').value = 'dmy'; return; }
+    if (m && +m[2] > 12){ $('order').value = 'mdy'; return; }
+  }
+}
+
+function latest(){
+  const dates = rows.map(r => toDate(r[$('dcol').value], $('order').value)).filter(Boolean).sort();
+  const last = dates[dates.length - 1] || '';
+  $('from').value = $('to').value = last;
+  $('info').textContent = dates.length
+    ? `${rows.length} rows loaded, dated ${mdy(dates[0])} to ${mdy(last)} (MM/DD/YYYY).`
+    : `${rows.length} rows loaded, but no dates found. Pick another date column.`;
+  render();
+}
+
+const mdy = d => `${d.slice(5,7)}/${d.slice(8)}/${d.slice(0,4)}`;
+
+function render(){
+  const from = $('from').value, to = $('to').value || from;
+  const seen = new Set(); result = [];
+  let matched = 0, bad = 0;
+  for (const r of rows){
+    const d = toDate(r[$('dcol').value], $('order').value);
+    if (!d || !from || d < from || d > to) continue;
+    matched++;
+    const p = toPhone(r[1]);
+    if (!p){ bad++; continue; }
+    if (!seen.has(d + p)){ seen.add(d + p); result.push([d, p]); }
+  }
+  result.sort((a, b) => a[0].localeCompare(b[0]));
+  const prefix = {ten:'', cc:'91', plus:'+91'}[$('fmt').value];
+  result = result.map(([d, p]) => [mdy(d), prefix + p]);
+
+  $('out').replaceChildren(...result.map(r => {
+    const tr = document.createElement('tr');
+    r.forEach(v => tr.insertCell().textContent = v);
+    return tr;
+  }));
+  $('copy').disabled = !result.length;
+  $('copy').textContent = 'Copy for sheet';
+  $('count').textContent = !rows.length ? 'Add your data to see the output.'
+    : from > to ? '“From” is after “To”. Change one of the dates.'
+    : `${result.length} unique numbers from ${matched} matching rows.` +
+      (bad ? ` ${bad} rows skipped: column B has no readable number.` : '');
+}
+
+function reset(){
+  rows = []; head = [];
+  $('paste').value = $('file').value = $('from').value = $('to').value = $('info').textContent = '';
+  $('dcol').replaceChildren();
+  render();
+}
+
+$('paste').addEventListener('input', e => load(parse(e.target.value)));
+$('file').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  $('paste').value = '';
+  try {
+    if (/\.(csv|tsv)$/i.test(f.name)) load(parse(await f.text()));
+    else {
+      const wb = XLSX.read(await f.arrayBuffer());
+      load(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header:1, raw:true, defval:''}));
+    }
+  } catch (err) {
+    $('info').textContent = 'Could not read that file. Save it as CSV and try again.';
+  }
+});
+$('clear').onclick = reset;
+$('dcol').onchange = () => { detectOrder(); latest(); };
+$('order').onchange = latest;
+$('from').onchange = () => { $('to').value = $('from').value; render(); };
+$('to').onchange = $('fmt').onchange = render;
+
+$('copy').onclick = () => {
+  // No header row, so it pastes straight under existing data
+  const text = result.map(r => r.join('\t')).join('\n');
+  const html = '<table>' + result.map(([d, p]) =>
+    `<tr><td>${d}</td><td style="mso-number-format:'\\@'">${p}</td></tr>`).join('') + '</table>';
+  document.addEventListener('copy', e => {
+    e.clipboardData.setData('text/plain', text);
+    e.clipboardData.setData('text/html', html);
+    e.preventDefault();
+  }, {once:true});
+  const t = document.createElement('textarea');
+  t.value = text; document.body.append(t); t.select();
+  const ok = document.execCommand('copy');
+  t.remove();
+  $('copy').textContent = ok ? `Copied ${result.length} rows` : 'Copy failed. Select the table and copy it.';
+};
+</script>
+</body>
+</html>
